@@ -1,4 +1,4 @@
-# latest-ota-flasher
+# oneplus-nord-latest-ota-flasher
 
 OnePlus Nord (`avicii`, AC2001/AC2003): from a fresh **MSM Download Tool** restore (OxygenOS 10) to a
 custom ROM such as [AxionOS](https://cdn.axionos.org/#avicii), in one script, without flashing
