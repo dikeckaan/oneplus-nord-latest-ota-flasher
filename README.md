@@ -1,8 +1,10 @@
 # oneplus-nord-latest-ota-flasher
 
-OnePlus Nord (`avicii`, AC2001/AC2003): from a fresh **MSM Download Tool** restore (OxygenOS 10) to a
-custom ROM such as [AxionOS](https://cdn.axionos.org/#avicii), in one script, without flashing
+OnePlus Nord (`avicii`, AC2001/AC2003): from a fresh **MSM Download Tool** restore (OxygenOS 10) to
+any current custom ROM (for example [AxionOS](https://cdn.axionos.org/#avicii)), in one script, without flashing
 OxygenOS 11 and 12 first.
+
+![install.ps1 asking what to install](docs/menu.png)
 
 ## The problem
 
@@ -39,7 +41,7 @@ critical partitions. So the order is:
 
 ## Usage
 
-### Everything automatic
+### Run it
 
 ```powershell
 .\install.ps1 -PlatformTools C:\platform-tools
@@ -50,25 +52,28 @@ The script asks what to install:
 ```
 What do you want to install?
   [1] Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards
-  [2] Full ROM       - firmware + recovery + ROM (yours via -Recovery/-Rom, or the default AxionOS)
+  [2] Full ROM       - firmware + your ROM's recovery + your ROM
 ```
+
+For a full ROM it asks for the paths to your ROM zip and its `recovery.img`, or offers to download
+[AxionOS](https://cdn.axionos.org/#avicii) as an example ROM (VANILLA or GMS).
 
 - Firmware: pulled straight from the official OxygenOS 12.1 **F.24** full OTA. Only the 17 firmware
   images (~260 MB) are fetched with HTTP Range requests, not the whole 4.16 GB. Every image is
   checked against the SHA-256 in the OTA manifest.
-- Recovery + ROM: the latest AxionOS build for avicii from the
-  [AxionOS CDN](https://cdn.axionos.org/#avicii) (`-Variant VANILLA` default, or `-Variant GMS`).
 - Downloads are cached in `.\downloads` and resumed if interrupted.
 
-### With files you already have
-
-Any of these can be local files. Whatever you pass is used as is. Whatever you leave out is downloaded.
+### Without questions
 
 ```powershell
-.\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip `
-              -Recovery .\recovery.img `
-              -Rom .\axion-2.9-NOESIS-20261105-OFFICIAL-VANILLA-avicii.zip `
-              -PlatformTools C:\platform-tools
+# your ROM
+.\install.ps1 -Mode Rom -Rom .\rom.zip -Recovery .\recovery.img -PlatformTools C:\platform-tools
+# firmware only
+.\install.ps1 -Mode Firmware -PlatformTools C:\platform-tools
+# example ROM (AxionOS)
+.\install.ps1 -Mode Rom -Example -Variant GMS -PlatformTools C:\platform-tools
+# your own firmware source instead of the F.24 OTA
+.\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip -Rom .\rom.zip -Recovery .\recovery.img
 ```
 
 `-Firmware` accepts:
@@ -76,8 +81,7 @@ Any of these can be local files. Whatever you pass is used as is. Whatever you l
 - a folder with `abl.img … xbl_config.img`,
 - a full OxygenOS 12 OTA zip, local or `https://` URL.
 
-`-Mode Firmware` installs only the firmware (plus `-Recovery` if given); `-Mode Rom` does the full install.
-Without `-Mode` the script asks: **firmware only** or **full ROM**, and for a full ROM **VANILLA** or **GMS**.
+`-Mode Firmware` installs only the firmware (plus `-Recovery` if given) and stops in the bootloader.
 
 Run with `-DryRun` first. It downloads and checks everything, then prints every
 fastboot/adb command without flashing. If PowerShell blocks the script:
@@ -91,7 +95,7 @@ When it finishes: **Factory reset → Format data/factory reset**, then **Reboot
 |---|---|
 | OxygenOS 12.1 **AC2003_11_F.24** (EU) full OTA, 4.16 GB (the script's default firmware source) | [OnePlus CDN](https://gauss-componentotamanual.allawnofs.com/remove-3db9f9055320d8563a36ae751e406139/component-ota/25/10/15/cfc0469eed9f42e78df8c9f4138672c4.zip) |
 | F.23 → F.24 incremental (stock OOS only, not needed here), 49 MB | [OnePlus CDN](https://gauss-componentotamanual.allawnofs.com/remove-3db9f9055320d8563a36ae751e406139/component-ota/25/10/15/46160cf0b4ec4f12907fdf745ac5d22c.zip) |
-| AxionOS + recovery for avicii | [cdn.axionos.org/#avicii](https://cdn.axionos.org/#avicii) |
+| AxionOS (example ROM) + recovery for avicii | [cdn.axionos.org/#avicii](https://cdn.axionos.org/#avicii) |
 | AxionOS XDA thread | [xdaforums.com](https://xdaforums.com/t/rom-official-16-gms-vanilla-oneplus-nord-avicii-axion-os-v2-x.4793099/) |
 | MSM unbrick tool thread | [xdaforums.com](https://xdaforums.com/t/opnord-oos-ac01aa-ba-da-unbrick-tool-to-restore-your-device-to-oxygenos.4148415/) |
 

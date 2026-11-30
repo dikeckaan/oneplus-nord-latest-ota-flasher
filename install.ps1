@@ -24,18 +24,22 @@
   Full OTA / URL needs Python 3 (no extra modules).
 
 .PARAMETER Recovery
-  Optional. The ROM's recovery.img. Default: latest from https://cdn.axionos.org/#avicii
+  Your ROM's recovery.img (from the ROM's thread). Asked for if missing in -Mode Rom.
 
 .PARAMETER Rom
-  Optional. The ROM zip to sideload. Default: latest AxionOS for avicii (see -Variant).
+  Your ROM zip to sideload. Asked for if missing in -Mode Rom.
+
+.PARAMETER Example
+  Instead of your own ROM, download AxionOS for avicii as an example ROM
+  (latest build + its recovery from https://cdn.axionos.org/#avicii).
 
 .PARAMETER Variant
-  VANILLA (default, no Google apps) or GMS, for the auto-downloaded AxionOS.
+  VANILLA (no Google apps) or GMS, for -Example. Asked for if missing.
 
 .PARAMETER Mode
   Firmware : only the latest OxygenOS 12 firmware (both slots). The ROM's recovery is flashed too
              if you pass -Recovery. Then flash your own ROM.
-  Rom      : firmware + recovery + ROM (latest AxionOS unless -Recovery/-Rom are given).
+  Rom      : firmware + your ROM's recovery + your ROM (-Recovery/-Rom, or -Example).
   Omitted  : you are asked (Rom if -Rom is given).
 
 .PARAMETER Cache
@@ -49,7 +53,7 @@
 
 .EXAMPLE
   .\install.ps1
-  Asks: firmware only, or full ROM (and VANILLA or GMS). Downloads what is missing and installs.
+  Asks: firmware only, or full ROM (then for your ROM files, or to download the AxionOS example).
 
 .EXAMPLE
   .\install.ps1 -Mode Firmware
@@ -63,6 +67,7 @@ param(
   [string] $Firmware,
   [string] $Recovery,
   [string] $Rom,
+  [switch] $Example,
   [ValidateSet('VANILLA','GMS')] [string] $Variant = 'VANILLA',
   [ValidateSet('Firmware','Rom')] [string] $Mode,
   [string] $Cache,
@@ -110,7 +115,7 @@ Say "Using $adb ($(($ver[1]).Trim()))"
 
 # --- what to install -------------------------------------------------------
 function Choose($question, $options) {
-  if ([Console]::IsInputRedirected) { Fail "$question - not interactive, pass the parameter instead." }
+  if ([Console]::IsInputRedirected) { Fail "$question - not interactive. Pass -Mode Firmware|Rom, and for Rom either -Rom + -Recovery or -Example [-Variant VANILLA|GMS]." }
   Write-Host ''; Write-Host $question -ForegroundColor White
   for ($i = 0; $i -lt $options.Count; $i++) { Write-Host ("  [{0}] {1}" -f ($i + 1), $options[$i]) }
   while ($true) {
@@ -123,17 +128,34 @@ if (-not $Mode) {
   else {
     $c = Choose 'What do you want to install?' @(
       'Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards',
-      'Full ROM       - firmware + recovery + ROM (yours via -Recovery/-Rom, or the default AxionOS)')
+      'Full ROM       - firmware + your ROM''s recovery + your ROM')
     $Mode = @('Firmware', 'Rom')[$c - 1]
   }
 }
-if ($Mode -eq 'Rom' -and -not $Rom -and -not $PSBoundParameters.ContainsKey('Variant')) {
+function Ask-Path($what, $filter) {
+  while ($true) {
+    $p = (Read-Host "Path to $what").Trim().Trim('"')
+    if ($p -and (Test-Path $p -PathType Leaf) -and $p -like $filter) { return $p }
+    Write-Host "    not found or not a $filter file" -ForegroundColor Yellow
+  }
+}
+if ($Mode -eq 'Rom' -and (-not $Rom -or -not $Recovery) -and -not $Example) {
+  $c = Choose 'Which ROM?' @(
+    'My own ROM     - enter the paths to the ROM zip and its recovery.img',
+    'Example: AxionOS - download the latest AxionOS for avicii and its recovery')
+  if ($c -eq 2) { $Example = $true }
+  else {
+    if (-not $Rom) { $Rom = Ask-Path 'the ROM zip' '*.zip' }
+    if (-not $Recovery) { $Recovery = Ask-Path "the ROM's recovery.img" '*.img' }
+  }
+}
+if ($Example -and -not $PSBoundParameters.ContainsKey('Variant')) {
   $c = Choose 'Which AxionOS build?' @(
-    'VANILLA - no Google apps (smaller, add GApps yourself if needed)',
+    'VANILLA - no Google apps (add GApps yourself if needed)',
     'GMS     - with Google Play services')
   $Variant = @('VANILLA', 'GMS')[$c - 1]
 }
-Say "Mode: $Mode$(if ($Mode -eq 'Rom' -and -not $Rom) { " (AxionOS $Variant)" })" Green
+Say "Mode: $Mode$(if ($Example) { " (example ROM: AxionOS $Variant)" })" Green
 
 # --- inputs ----------------------------------------------------------------
 if (-not $Cache) { $Cache = Join-Path $PSScriptRoot 'downloads' }
@@ -147,7 +169,7 @@ function Get-File($url, $dest, [int64] $size) {
   }
   Fail "Download failed: $url"
 }
-if ($Mode -eq 'Rom' -and (-not $Recovery -or -not $Rom)) {
+if ($Mode -eq 'Rom' -and $Example -and (-not $Recovery -or -not $Rom)) {
   Say "Looking up the latest AxionOS ($Variant) for avicii"
   $list = (Invoke-RestMethod $AxionApi -UseBasicParsing).files
   if (-not $Recovery) {
