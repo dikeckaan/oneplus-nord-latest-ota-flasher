@@ -50,7 +50,7 @@ The script asks what to install:
 ```
 What do you want to install?
   [1] Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards
-  [2] Full ROM       - firmware + latest AxionOS (recovery and ROM are downloaded automatically)
+  [2] Full ROM       - firmware + recovery + ROM (yours via -Recovery/-Rom, or the default AxionOS)
 ```
 
 - Firmware: pulled straight from the official OxygenOS 12.1 **F.24** full OTA. Only the 17 firmware

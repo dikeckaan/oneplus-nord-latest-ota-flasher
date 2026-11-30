@@ -123,7 +123,7 @@ if (-not $Mode) {
   else {
     $c = Choose 'What do you want to install?' @(
       'Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards',
-      'Full ROM       - firmware + latest AxionOS (recovery and ROM are downloaded automatically)')
+      'Full ROM       - firmware + recovery + ROM (yours via -Recovery/-Rom, or the default AxionOS)')
     $Mode = @('Firmware', 'Rom')[$c - 1]
   }
 }
