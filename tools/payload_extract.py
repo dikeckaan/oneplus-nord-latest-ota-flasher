@@ -1,7 +1,45 @@
 """Minimal A/B OTA payload.bin extractor (full OTAs only, no deps).
-usage: python -I payload_extract.py <ota.zip|payload.bin> <outdir> [--list] [part ...]
+usage: python -I payload_extract.py <ota.zip|payload.bin|https://.../ota.zip> <outdir> [--list] [part ...]
+
+With an http(s) URL only the bytes of the requested partitions are fetched
+(HTTP Range requests), not the whole OTA.
 """
-import sys, os, struct, zipfile, lzma, bz2, hashlib
+import sys, os, io, struct, zipfile, lzma, bz2, hashlib, time, urllib.request
+
+class HTTPRangeFile(io.RawIOBase):
+    """Seekable read-only file over HTTP Range requests."""
+    def __init__(self, url):
+        self.url, self.pos = url, 0
+        self.size = int(self._get(0, 0)[1].split('/')[-1])
+    def _get(self, start, end):
+        for attempt in range(6):
+            try:
+                req = urllib.request.Request(self.url, headers={'Range': f'bytes={start}-{end}', 'User-Agent': 'payload_extract'})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if r.status != 206: raise IOError(f'server ignored Range (HTTP {r.status})')
+                    return r.read(), r.headers['Content-Range']
+            except (OSError, IOError) as e:
+                if attempt == 5: raise
+                time.sleep(2 * (attempt + 1))
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+    def seek(self, off, whence=0):
+        self.pos = off if whence == 0 else self.pos + off if whence == 1 else self.size + off
+        return self.pos
+    def read(self, n=-1):
+        if n is None or n < 0: n = self.size - self.pos
+        n = min(n, self.size - self.pos)
+        if n <= 0: return b''
+        out = bytearray()
+        while len(out) < n:  # 32 MiB per request
+            want = min(n - len(out), 32 << 20)
+            data, _ = self._get(self.pos + len(out), self.pos + len(out) + want - 1)
+            out += data
+        self.pos += n
+        return bytes(out)
+    def readinto(self, b):
+        d = self.read(len(b)); b[:len(d)] = d; return len(d)
 
 def varint(b, i):
     r = s = 0
@@ -24,11 +62,13 @@ def fields(b):
     return out
 
 def open_payload(path):
-    if path.lower().endswith('.zip'):
-        z = zipfile.ZipFile(path)
+    remote = path.lower().startswith(('http://', 'https://'))
+    if remote or path.lower().endswith('.zip'):
+        f = HTTPRangeFile(path) if remote else open(path, 'rb')
+        z = zipfile.ZipFile(f)
         info = z.getinfo('payload.bin')
         assert info.compress_type == zipfile.ZIP_STORED, 'payload.bin compressed in zip'
-        f = open(path, 'rb'); f.seek(info.header_offset)
+        f.seek(info.header_offset)
         h = f.read(30); n, m = struct.unpack('<HH', h[26:30])
         return f, info.header_offset + 30 + n + m
     return open(path, 'rb'), 0

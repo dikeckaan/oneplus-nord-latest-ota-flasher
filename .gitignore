@@ -3,3 +3,4 @@
 *.ops
 *.bin
 __pycache__/
+downloads/

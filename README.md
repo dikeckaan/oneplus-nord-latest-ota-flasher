@@ -31,18 +31,38 @@ critical partitions. So the order is:
 
 ## Requirements
 
-- Windows, [platform-tools](https://developer.android.com/tools/releases/platform-tools) 35 or newer
-  (old `adb` builds bundled with other tools break sideload).
+- Windows 10/11 (uses the built-in `curl.exe`), [platform-tools](https://developer.android.com/tools/releases/platform-tools)
+  35 or newer. Old `adb` builds bundled with other tools break sideload.
+- Python 3 (no extra modules), only when the firmware comes from a full OTA zip or URL (the default).
 - OnePlus USB drivers (the phone's built-in "OnePlus Device Driver" CD-ROM installs them).
 - Phone freshly restored with MSM, booted, **USB debugging** and **OEM unlocking** enabled.
-- **OxygenOS 12 firmware**, one of:
-  - a recovery-flashable firmware zip (`firmware-update/*.img`), e.g. *OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip*,
-  - a folder with `abl.img … xbl_config.img`,
-  - a **full** OxygenOS 12 OTA zip (`payload.bin`). The firmware is extracted with
-    `tools/payload_extract.py` (Python 3, no extra modules).
-- The ROM zip and the ROM's `recovery.img`.
 
 ## Usage
+
+### Everything automatic
+
+```powershell
+.\install.ps1 -PlatformTools C:\platform-tools
+```
+
+The script asks what to install:
+
+```
+What do you want to install?
+  [1] Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards
+  [2] Full ROM       - firmware + latest AxionOS (recovery and ROM are downloaded automatically)
+```
+
+- Firmware: pulled straight from the official OxygenOS 12.1 **F.24** full OTA. Only the 17 firmware
+  images (~260 MB) are fetched with HTTP Range requests, not the whole 4.16 GB. Every image is
+  checked against the SHA-256 in the OTA manifest.
+- Recovery + ROM: the latest AxionOS build for avicii from the
+  [AxionOS CDN](https://cdn.axionos.org/#avicii) (`-Variant VANILLA` default, or `-Variant GMS`).
+- Downloads are cached in `.\downloads` and resumed if interrupted.
+
+### With files you already have
+
+Any of these can be local files. Whatever you pass is used as is. Whatever you leave out is downloaded.
 
 ```powershell
 .\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip `
@@ -51,10 +71,32 @@ critical partitions. So the order is:
               -PlatformTools C:\platform-tools
 ```
 
-Add `-DryRun` first: it checks the files and the phone and prints every command without flashing.
-If PowerShell blocks the script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 ...`
+`-Firmware` accepts:
+- a recovery-flashable firmware zip (`firmware-update/*.img`),
+- a folder with `abl.img … xbl_config.img`,
+- a full OxygenOS 12 OTA zip, local or `https://` URL.
+
+`-Mode Firmware` installs only the firmware (plus `-Recovery` if given); `-Mode Rom` does the full install.
+Without `-Mode` the script asks: **firmware only** or **full ROM**, and for a full ROM **VANILLA** or **GMS**.
+
+Run with `-DryRun` first. It downloads and checks everything, then prints every
+fastboot/adb command without flashing. If PowerShell blocks the script:
+`powershell -ExecutionPolicy Bypass -File .\install.ps1 ...`
 
 When it finishes: **Factory reset → Format data/factory reset**, then **Reboot system now**.
+
+## Links
+
+| What | Link |
+|---|---|
+| OxygenOS 12.1 **AC2003_11_F.24** (EU) full OTA, 4.16 GB (the script's default firmware source) | [OnePlus CDN](https://gauss-componentotamanual.allawnofs.com/remove-3db9f9055320d8563a36ae751e406139/component-ota/25/10/15/cfc0469eed9f42e78df8c9f4138672c4.zip) |
+| F.23 → F.24 incremental (stock OOS only, not needed here), 49 MB | [OnePlus CDN](https://gauss-componentotamanual.allawnofs.com/remove-3db9f9055320d8563a36ae751e406139/component-ota/25/10/15/46160cf0b4ec4f12907fdf745ac5d22c.zip) |
+| AxionOS + recovery for avicii | [cdn.axionos.org/#avicii](https://cdn.axionos.org/#avicii) |
+| AxionOS XDA thread | [xdaforums.com](https://xdaforums.com/t/rom-official-16-gms-vanilla-oneplus-nord-avicii-axion-os-v2-x.4793099/) |
+| MSM unbrick tool thread | [xdaforums.com](https://xdaforums.com/t/opnord-oos-ac01aa-ba-da-unbrick-tool-to-restore-your-device-to-oxygenos.4148415/) |
+
+OnePlus CDN links can stop working. If the default one does, pass any other full OxygenOS 12 OTA
+(zip or URL) or a firmware zip with `-Firmware`.
 
 ## Firmware partitions
 
@@ -76,19 +118,21 @@ except `abl`. All other 16 images are byte-identical, so F.23 is enough. Both wo
 
 ## tools/payload_extract.py
 
-Dependency-free extractor for **full** A/B OTA payloads (`REPLACE`, `REPLACE_BZ`, `REPLACE_XZ`, `ZERO`).
+Dependency-free extractor for **full** A/B OTA payloads, from a local zip or straight from a URL
+(HTTP Range, only the requested partitions are downloaded) (`REPLACE`, `REPLACE_BZ`, `REPLACE_XZ`, `ZERO`).
 It checks the SHA-256 of every image against the manifest.
 
 ```
 python tools/payload_extract.py ota.zip out --list
 python tools/payload_extract.py ota.zip out modem xbl abl
+python tools/payload_extract.py https://example.com/ota.zip out --list
 ```
 
 ## Unbrick / backup
 
 Anything goes wrong → MSM Download Tool (EDL, vol up + vol down while plugging in) brings the phone
 back to OxygenOS 10 and you start over. The MSM package, firmware zips and recovery used here
-are mirrored on AndroidFileHost (link in the XDA thread).
+will be mirrored on AndroidFileHost (link in the XDA thread).
 
 ## Disclaimer
 

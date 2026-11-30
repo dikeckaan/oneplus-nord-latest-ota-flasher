@@ -17,15 +17,29 @@
     6. you: Factory reset -> Format data, Reboot system now
 
 .PARAMETER Firmware
-  Folder that contains abl.img ... xbl_config.img (a "firmware-update" folder of a firmware zip),
-  a recovery-flashable firmware zip (with firmware-update/*.img), or a full OxygenOS 12 OTA zip
-  (payload.bin; extracted with tools/payload_extract.py, needs Python 3).
+  Optional. Default: the official OxygenOS 12.1 F.24 full OTA URL below; only the 17 firmware
+  images (~260 MB) are fetched from it with HTTP Range requests, not the whole 4.16 GB.
+  Also accepts: a local or http(s) full OTA zip (payload.bin), a recovery-flashable firmware zip
+  (firmware-update/*.img), or a folder with abl.img ... xbl_config.img.
+  Full OTA / URL needs Python 3 (no extra modules).
 
 .PARAMETER Recovery
-  The ROM's recovery.img (e.g. https://cdn.axionos.org/#avicii).
+  Optional. The ROM's recovery.img. Default: latest from https://cdn.axionos.org/#avicii
 
 .PARAMETER Rom
-  The ROM zip to sideload. Optional: omit to stop after flashing recovery.
+  Optional. The ROM zip to sideload. Default: latest AxionOS for avicii (see -Variant).
+
+.PARAMETER Variant
+  VANILLA (default, no Google apps) or GMS, for the auto-downloaded AxionOS.
+
+.PARAMETER Mode
+  Firmware : only the latest OxygenOS 12 firmware (both slots). The ROM's recovery is flashed too
+             if you pass -Recovery. Then flash your own ROM.
+  Rom      : firmware + recovery + ROM (latest AxionOS unless -Recovery/-Rom are given).
+  Omitted  : you are asked (Rom if -Rom is given).
+
+.PARAMETER Cache
+  Where auto-downloaded files go. Default: .\downloads next to the script.
 
 .PARAMETER PlatformTools
   Folder with adb.exe and fastboot.exe. Defaults to PATH. Use platform-tools 35+.
@@ -34,22 +48,41 @@
   Check files and device, print every command, flash nothing.
 
 .EXAMPLE
+  .\install.ps1
+  Asks: firmware only, or full ROM (and VANILLA or GMS). Downloads what is missing and installs.
+
+.EXAMPLE
+  .\install.ps1 -Mode Firmware
+  Only puts the latest OxygenOS 12 firmware on the phone.
+
+.EXAMPLE
   .\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip -Recovery .\recovery.img -Rom .\axion-...-avicii.zip
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)] [string] $Firmware,
-  [Parameter(Mandatory)] [string] $Recovery,
+  [string] $Firmware,
+  [string] $Recovery,
   [string] $Rom,
+  [ValidateSet('VANILLA','GMS')] [string] $Variant = 'VANILLA',
+  [ValidateSet('Firmware','Rom')] [string] $Mode,
+  [string] $Cache,
   [string] $PlatformTools,
   [switch] $DryRun
 )
 $ErrorActionPreference = 'Stop'
+# Official OnePlus full OTA: OxygenOS 12.1 AC2003_11_F.24 (EU), 4159903321 bytes. Same firmware as
+# F.23 global except abl. Links on OnePlus' CDN can expire; pass -Firmware to use another source.
+$F24Url = 'https://gauss-componentotamanual.allawnofs.com/remove-3db9f9055320d8563a36ae751e406139/component-ota/25/10/15/cfc0469eed9f42e78df8c9f4138672c4.zip'
+$AxionApi = 'https://cdn.axionos.org/api/list/avicii'
 $Parts = 'abl','aop','bluetooth','devcfg','dsp','featenabler','hyp','imagefv','keymaster','logo',
          'modem','qupfw','storsec','tz','uefisecapp','xbl','xbl_config'
 
 function Say($m, $c = 'Cyan') { Write-Host "==> $m" -ForegroundColor $c }
-function Fail($m) { Write-Host "XX  $m" -ForegroundColor Red; exit 1 }
+function Fail($m) {
+  Write-Host "XX  $m" -ForegroundColor Red
+  if ($script:work -and (Test-Path $script:work)) { Remove-Item -Recurse -Force $script:work }
+  exit 1
+}
 function Ask($m) { Write-Host ">>  $m" -ForegroundColor Yellow }
 
 # --- tools -----------------------------------------------------------------
@@ -75,23 +108,85 @@ function Wait-Until([scriptblock] $cond, [int] $sec, [string] $what) {
 $ver = (Run $adb @('version')) -split "`n" | Select-Object -First 2
 Say "Using $adb ($(($ver[1]).Trim()))"
 
+# --- what to install -------------------------------------------------------
+function Choose($question, $options) {
+  if ([Console]::IsInputRedirected) { Fail "$question - not interactive, pass the parameter instead." }
+  Write-Host ''; Write-Host $question -ForegroundColor White
+  for ($i = 0; $i -lt $options.Count; $i++) { Write-Host ("  [{0}] {1}" -f ($i + 1), $options[$i]) }
+  while ($true) {
+    $a = Read-Host "Choose 1-$($options.Count)"
+    if ($a -match '^\d+$' -and [int]$a -ge 1 -and [int]$a -le $options.Count) { return [int]$a }
+  }
+}
+if (-not $Mode) {
+  if ($Rom) { $Mode = 'Rom' }
+  else {
+    $c = Choose 'What do you want to install?' @(
+      'Firmware only  - latest OxygenOS 12.1 firmware (F.24) on both slots; flash your own ROM afterwards',
+      'Full ROM       - firmware + latest AxionOS (recovery and ROM are downloaded automatically)')
+    $Mode = @('Firmware', 'Rom')[$c - 1]
+  }
+}
+if ($Mode -eq 'Rom' -and -not $Rom -and -not $PSBoundParameters.ContainsKey('Variant')) {
+  $c = Choose 'Which AxionOS build?' @(
+    'VANILLA - no Google apps (smaller, add GApps yourself if needed)',
+    'GMS     - with Google Play services')
+  $Variant = @('VANILLA', 'GMS')[$c - 1]
+}
+Say "Mode: $Mode$(if ($Mode -eq 'Rom' -and -not $Rom) { " (AxionOS $Variant)" })" Green
+
 # --- inputs ----------------------------------------------------------------
-foreach ($f in @($Firmware, $Recovery) + @($Rom | Where-Object { $_ })) { if (-not (Test-Path $f)) { Fail "Not found: $f" } }
-$Firmware = (Resolve-Path $Firmware).Path; $Recovery = (Resolve-Path $Recovery).Path
+if (-not $Cache) { $Cache = Join-Path $PSScriptRoot 'downloads' }
+function Get-File($url, $dest, [int64] $size) {
+  if ((Test-Path $dest) -and (Get-Item $dest).Length -eq $size) { Say "Cached: $dest" Green; return }
+  New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+  Say "Downloading $(Split-Path $dest -Leaf) ($([math]::Round($size/1MB)) MB)"
+  for ($i = 1; $i -le 5; $i++) {
+    & curl.exe -L -C - --retry 3 --progress-bar -o $dest $url
+    if ((Test-Path $dest) -and (Get-Item $dest).Length -eq $size) { return }
+  }
+  Fail "Download failed: $url"
+}
+if ($Mode -eq 'Rom' -and (-not $Recovery -or -not $Rom)) {
+  Say "Looking up the latest AxionOS ($Variant) for avicii"
+  $list = (Invoke-RestMethod $AxionApi -UseBasicParsing).files
+  if (-not $Recovery) {
+    $r = $list | Where-Object name -eq 'recovery.img' | Select-Object -First 1
+    if (-not $r) { Fail 'recovery.img not found on the AxionOS CDN.' }
+    $Recovery = Join-Path $Cache ('axion-recovery-' + ([datetime]$r.date).ToString('yyyyMMdd') + '.img')
+    Get-File ("https://cdn.axionos.org" + $r.url) $Recovery $r.size
+  }
+  if (-not $Rom) {
+    $zr = $list | Where-Object { $_.name -like "axion-*-OFFICIAL-$Variant-avicii.zip" } | Sort-Object { [datetime]$_.date } | Select-Object -Last 1
+    if (-not $zr) { Fail "No $Variant AxionOS build found." }
+    Say "Latest: $($zr.name)" Green
+    $Rom = Join-Path $Cache $zr.name
+    Get-File ("https://cdn.axionos.org" + $zr.url) $Rom $zr.size
+  }
+}
+if ($Mode -eq 'Firmware') { $Rom = $null }
+if (-not $Firmware) { $Firmware = $F24Url; Say 'Firmware: OxygenOS 12.1 F.24 (official OTA, firmware images only)' }
+$fwRemote = $Firmware -match '^https?://'
+foreach ($f in @($Recovery | Where-Object { $_ }) + @($Rom | Where-Object { $_ }) + @($Firmware | Where-Object { -not $fwRemote })) { if (-not (Test-Path $f)) { Fail "Not found: $f" } }
+if (-not $fwRemote) { $Firmware = (Resolve-Path $Firmware).Path }
+if ($Recovery) { $Recovery = (Resolve-Path $Recovery).Path }
 if ($Rom) { $Rom = (Resolve-Path $Rom).Path }
 
 $work = Join-Path $env:TEMP ('avicii-fw-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $fwDir = $null
-if ((Get-Item $Firmware).PSIsContainer) {
+if ($fwRemote) { $names = @('payload.bin') }
+if (-not $fwRemote -and (Get-Item $Firmware).PSIsContainer) {
   $fwDir = if (Test-Path (Join-Path $Firmware 'firmware-update')) { Join-Path $Firmware 'firmware-update' } else { $Firmware }
 } else {
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $z = [IO.Compression.ZipFile]::OpenRead($Firmware)
-  $names = $z.Entries | ForEach-Object FullName
+  if (-not $fwRemote) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead($Firmware)
+    $names = $z.Entries | ForEach-Object FullName
+  }
   if ($names -contains 'payload.bin') {
-    $z.Dispose()
+    if ($z) { $z.Dispose() }
     $py = (Get-Command python -ErrorAction SilentlyContinue).Source
-    if (-not $py) { Fail 'Full OTA zip given but python is not installed.' }
+    if (-not $py) { Fail 'Full OTA zip / URL needs Python 3 (python.org or winget install Python.Python.3.12).' }
     Say "Extracting firmware from payload.bin (this takes a minute)"
     $out = & $py -I (Join-Path $PSScriptRoot 'tools\payload_extract.py') $Firmware $work @Parts 2>&1 | Out-String
     Write-Host $out
@@ -111,7 +206,7 @@ $missing = $Parts | Where-Object { -not (Test-Path (Join-Path $fwDir "$_.img")) 
 if ($missing) { Fail "Firmware images missing: $($missing -join ', ')" }
 Say "Firmware: 17/17 images in $fwDir" Green
 
-if ((Get-Item $Recovery).Length -lt 32MB) { Fail 'recovery.img looks too small.' }
+if ($Recovery -and (Get-Item $Recovery).Length -lt 32MB) { Fail 'recovery.img looks too small.' }
 if ($Rom) {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $z = [IO.Compression.ZipFile]::OpenRead($Rom); $ok = ($z.Entries | ForEach-Object FullName) -contains 'payload.bin'; $z.Dispose()
@@ -158,14 +253,21 @@ foreach ($slot in 'b','a') { foreach ($p in $Parts) {
 } }
 
 # --- 4. recovery -------------------------------------------------------------
-Say 'Flashing recovery to both slots'
-foreach ($slot in 'a','b') {
-  $o = Run $fb @('flash', "recovery_$slot", $Recovery)
-  if ($o -match 'FAILED') { Fail "flash recovery_$slot failed:`n$o" }
+if ($Recovery) {
+  Say 'Flashing recovery to both slots'
+  foreach ($slot in 'a','b') {
+    $o = Run $fb @('flash', "recovery_$slot", $Recovery)
+    if ($o -match 'FAILED') { Fail "flash recovery_$slot failed:`n$o" }
+  }
 }
-if (-not $Rom) {
+if ($Mode -eq 'Firmware') {
   if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-  Say 'Done (no -Rom given). Reboot to recovery and install your ROM.' Green; exit 0
+  Run $fb @('reboot','bootloader') | Out-Null
+  Say 'Firmware done. The phone is in the bootloader.' Green
+  if ($Recovery) { Ask 'Your recovery is flashed: Recovery mode -> install your ROM, then Format data.' }
+  else { Ask "Now flash your ROM's recovery (fastboot flash recovery_a/recovery_b) and install the ROM." }
+  Ask 'Stock OxygenOS 10 is not meant to run on this firmware; install a ROM before using the phone.'
+  exit 0
 }
 
 # --- 5. sideload -------------------------------------------------------------
