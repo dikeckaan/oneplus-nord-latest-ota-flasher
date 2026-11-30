@@ -1,0 +1,185 @@
+<#
+.SYNOPSIS
+  OnePlus Nord (avicii): stock OxygenOS 10 (fresh MSM restore) -> OxygenOS 12 firmware -> custom ROM.
+
+.DESCRIPTION
+  After an MSM Download Tool restore the Nord is on OxygenOS 10 firmware. Current custom ROMs
+  and their recoveries need OxygenOS 12 (F.xx) firmware; their recovery crashes/bounces to
+  fastboot on OOS 10 firmware. The bootloader refuses critical partitions
+  ("Flashing is not allowed for Critical Partitions"), but stock recovery's fastbootd accepts them.
+
+  Steps:
+    1. adb -> bootloader, unlock bootloader (fastboot flashing unlock_critical, confirm on phone)
+    2. fastboot reboot fastboot (stock fastbootd, still present after MSM)
+    3. flash all 17 firmware partitions to both slots
+    4. flash the ROM's recovery to recovery_a/recovery_b
+    5. reboot to recovery, wait for "Apply from ADB", adb sideload the ROM
+    6. you: Factory reset -> Format data, Reboot system now
+
+.PARAMETER Firmware
+  Folder that contains abl.img ... xbl_config.img (a "firmware-update" folder of a firmware zip),
+  a recovery-flashable firmware zip (with firmware-update/*.img), or a full OxygenOS 12 OTA zip
+  (payload.bin; extracted with tools/payload_extract.py, needs Python 3).
+
+.PARAMETER Recovery
+  The ROM's recovery.img (e.g. https://cdn.axionos.org/#avicii).
+
+.PARAMETER Rom
+  The ROM zip to sideload. Optional: omit to stop after flashing recovery.
+
+.PARAMETER PlatformTools
+  Folder with adb.exe and fastboot.exe. Defaults to PATH. Use platform-tools 35+.
+
+.PARAMETER DryRun
+  Check files and device, print every command, flash nothing.
+
+.EXAMPLE
+  .\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip -Recovery .\recovery.img -Rom .\axion-...-avicii.zip
+#>
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)] [string] $Firmware,
+  [Parameter(Mandatory)] [string] $Recovery,
+  [string] $Rom,
+  [string] $PlatformTools,
+  [switch] $DryRun
+)
+$ErrorActionPreference = 'Stop'
+$Parts = 'abl','aop','bluetooth','devcfg','dsp','featenabler','hyp','imagefv','keymaster','logo',
+         'modem','qupfw','storsec','tz','uefisecapp','xbl','xbl_config'
+
+function Say($m, $c = 'Cyan') { Write-Host "==> $m" -ForegroundColor $c }
+function Fail($m) { Write-Host "XX  $m" -ForegroundColor Red; exit 1 }
+function Ask($m) { Write-Host ">>  $m" -ForegroundColor Yellow }
+
+# --- tools -----------------------------------------------------------------
+if ($PlatformTools) { $adb = Join-Path $PlatformTools 'adb.exe'; $fb = Join-Path $PlatformTools 'fastboot.exe' }
+else { $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source; $fb = (Get-Command fastboot.exe -ErrorAction SilentlyContinue).Source }
+if (-not $adb -or -not (Test-Path $adb) -or -not $fb -or -not (Test-Path $fb)) { Fail 'adb.exe / fastboot.exe not found. Pass -PlatformTools <folder>.' }
+
+# run a native tool, merge stderr, never throw on stderr text
+function Run($exe, [string[]] $a) {
+  $q = ($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+  if ($DryRun -and ($a[0] -in 'flash','flashing','reboot','sideload')) { Write-Host "    [dry-run] $(Split-Path $exe -Leaf) $q"; return '' }
+  $out = cmd /c "`"$exe`" $q 2>&1"
+  return ($out | Out-String)
+}
+function FbState { (Run $fb @('devices')).Trim() }
+function AdbState { $l = (Run $adb @('devices')) -split "`r?`n" | Select-Object -Skip 1 | Where-Object { $_ -match '\S' } | Select-Object -First 1; if ($l) { $l.Trim() } else { '' } }
+function Wait-Until([scriptblock] $cond, [int] $sec, [string] $what) {
+  $t = [DateTime]::Now.AddSeconds($sec)
+  while ([DateTime]::Now -lt $t) { if (& $cond) { return $true }; Start-Sleep 2 }
+  Fail "Timed out waiting for: $what"
+}
+
+$ver = (Run $adb @('version')) -split "`n" | Select-Object -First 2
+Say "Using $adb ($(($ver[1]).Trim()))"
+
+# --- inputs ----------------------------------------------------------------
+foreach ($f in @($Firmware, $Recovery) + @($Rom | Where-Object { $_ })) { if (-not (Test-Path $f)) { Fail "Not found: $f" } }
+$Firmware = (Resolve-Path $Firmware).Path; $Recovery = (Resolve-Path $Recovery).Path
+if ($Rom) { $Rom = (Resolve-Path $Rom).Path }
+
+$work = Join-Path $env:TEMP ('avicii-fw-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$fwDir = $null
+if ((Get-Item $Firmware).PSIsContainer) {
+  $fwDir = if (Test-Path (Join-Path $Firmware 'firmware-update')) { Join-Path $Firmware 'firmware-update' } else { $Firmware }
+} else {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $z = [IO.Compression.ZipFile]::OpenRead($Firmware)
+  $names = $z.Entries | ForEach-Object FullName
+  if ($names -contains 'payload.bin') {
+    $z.Dispose()
+    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $py) { Fail 'Full OTA zip given but python is not installed.' }
+    Say "Extracting firmware from payload.bin (this takes a minute)"
+    $out = & $py -I (Join-Path $PSScriptRoot 'tools\payload_extract.py') $Firmware $work @Parts 2>&1 | Out-String
+    Write-Host $out
+    if ($out -match 'MISMATCH|Error|Traceback') { Fail 'Firmware extraction failed.' }
+    $fwDir = $work
+  } else {
+    New-Item -ItemType Directory -Force $work | Out-Null
+    foreach ($e in $z.Entries) {
+      if ($e.FullName -match '^firmware-update/([^/]+\.img)$' -and ($Parts -contains ($Matches[1] -replace '\.img$'))) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $work $Matches[1]), $true)
+      }
+    }
+    $z.Dispose(); $fwDir = $work
+  }
+}
+$missing = $Parts | Where-Object { -not (Test-Path (Join-Path $fwDir "$_.img")) }
+if ($missing) { Fail "Firmware images missing: $($missing -join ', ')" }
+Say "Firmware: 17/17 images in $fwDir" Green
+
+if ((Get-Item $Recovery).Length -lt 32MB) { Fail 'recovery.img looks too small.' }
+if ($Rom) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $z = [IO.Compression.ZipFile]::OpenRead($Rom); $ok = ($z.Entries | ForEach-Object FullName) -contains 'payload.bin'; $z.Dispose()
+  if (-not $ok) { Fail 'ROM zip has no payload.bin - is it the right file?' }
+}
+
+# --- 1. get to bootloader ---------------------------------------------------
+if (-not (FbState)) {
+  $s = AdbState
+  if ($s -notmatch '\sdevice$') { Fail "Connect the phone booted into Android with USB debugging allowed (adb state: '$s')." }
+  $dev = (Run $adb @('shell','getprop','ro.product.device')).Trim()
+  if ($dev -notin 'Nord','avicii') { Fail "This is not a OnePlus Nord (ro.product.device=$dev)." }
+  Say 'Rebooting to bootloader'
+  Run $adb @('reboot','bootloader') | Out-Null
+  if (-not $DryRun) { Wait-Until { FbState } 60 'fastboot' | Out-Null }
+}
+if (-not $DryRun -or (FbState)) {
+  $info = Run $fb @('oem','device-info')
+  if ($info -match 'Device unlocked: false') {
+    Say 'Bootloader is locked. Sending unlock (THIS WIPES THE PHONE).' Yellow
+    Run $fb @('flashing','unlock_critical') | Out-Null
+    Ask 'On the phone: volume keys to "UNLOCK THE BOOTLOADER", then power button.'
+    if (-not $DryRun) {
+      Wait-Until { $i = Run $fb @('oem','device-info'); if ($i -match 'Device unlocked: true') { return $true }
+                   if ((AdbState) -match '\sdevice$') { Run $adb @('reboot','bootloader') | Out-Null }; $false } 600 'bootloader unlock' | Out-Null
+    }
+  }
+  Say 'Bootloader unlocked' Green
+}
+
+# --- 2. fastbootd ------------------------------------------------------------
+Say 'Rebooting to fastbootd (stock recovery)'
+Run $fb @('reboot','fastboot') | Out-Null
+if (-not $DryRun) {
+  Wait-Until { (Run $fb @('getvar','is-userspace')) -match 'is-userspace: yes' } 120 'fastbootd' | Out-Null
+}
+
+# --- 3. firmware -------------------------------------------------------------
+Say 'Flashing firmware to both slots'
+foreach ($slot in 'b','a') { foreach ($p in $Parts) {
+  $o = Run $fb @('flash', "${p}_$slot", (Join-Path $fwDir "$p.img"))
+  if ($o -match 'FAILED') { Fail "flash ${p}_$slot failed:`n$o" }
+  if (-not $DryRun) { Write-Host "    ${p}_$slot OK" }
+} }
+
+# --- 4. recovery -------------------------------------------------------------
+Say 'Flashing recovery to both slots'
+foreach ($slot in 'a','b') {
+  $o = Run $fb @('flash', "recovery_$slot", $Recovery)
+  if ($o -match 'FAILED') { Fail "flash recovery_$slot failed:`n$o" }
+}
+if (-not $Rom) {
+  if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+  Say 'Done (no -Rom given). Reboot to recovery and install your ROM.' Green; exit 0
+}
+
+# --- 5. sideload -------------------------------------------------------------
+Say 'Rebooting to recovery'
+Run $fb @('reboot','recovery') | Out-Null
+Ask 'If the phone lands in the fastboot menu instead: volume keys to "Recovery mode", power button.'
+Ask 'In recovery: Apply update -> Apply from ADB.'
+if (-not $DryRun) {
+  Wait-Until { if ((FbState) -match 'fastboot') { Run $fb @('reboot','recovery') | Out-Null }; (AdbState) -match 'sideload' } 600 'adb sideload mode' | Out-Null
+}
+Say 'Sideloading ROM (stopping at ~47% with "Total xfer: 1.00x" is normal)'
+if ($DryRun) { Write-Host "    [dry-run] adb sideload $Rom" } else { cmd /c "`"$adb`" sideload `"$Rom`"" }
+
+Say 'Finish on the phone:' Green
+Ask '1. Back -> Factory reset -> Format data/factory reset -> confirm'
+Ask '2. Reboot system now (first boot takes a few minutes)'
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }

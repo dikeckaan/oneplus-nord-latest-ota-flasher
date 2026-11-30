@@ -1,0 +1,5 @@
+*.img
+*.zip
+*.ops
+*.bin
+__pycache__/

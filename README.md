@@ -1,0 +1,99 @@
+# latest-ota-flasher
+
+OnePlus Nord (`avicii`, AC2001/AC2003): from a fresh **MSM Download Tool** restore (OxygenOS 10) to a
+custom ROM such as [AxionOS](https://cdn.axionos.org/#avicii), in one script, without flashing
+OxygenOS 11 and 12 first.
+
+## The problem
+
+- The Nord's MSM package restores **OxygenOS 10.5.x** firmware.
+- Current ROMs (Android 15/16) and their recoveries are built for **OxygenOS 12 (F.xx) firmware**.
+  On OOS 10 firmware their recovery never starts. The phone falls back to the fastboot menu or a
+  Qualcomm CrashDump screen.
+- Flashing the firmware from the bootloader fails for everything except `modem`:
+  `FAILED (remote: 'Flashing is not allowed for Critical Partitions')`.
+  `fastboot flashing unlock_critical` answers `Device already : unlocked!` on an unlocked phone,
+  and relocking to retry does not take.
+
+## The fix
+
+Stock OxygenOS 10 recovery, which MSM puts back, includes **fastbootd**. fastbootd *does* accept the
+critical partitions. So the order is:
+
+1. Unlock the bootloader (`fastboot flashing unlock_critical`, confirm on the phone).
+2. `fastboot reboot fastboot` → stock fastbootd.
+3. Flash the 17 OxygenOS 12 firmware partitions to **both** slots.
+4. Only now replace stock recovery with the ROM's recovery. The order matters because fastbootd
+   lives in stock recovery.
+5. Boot recovery → *Apply from ADB* → `adb sideload rom.zip` → *Format data* → reboot.
+
+`install.ps1` does steps 1–5 and waits for you wherever the phone needs a button press.
+
+## Requirements
+
+- Windows, [platform-tools](https://developer.android.com/tools/releases/platform-tools) 35 or newer
+  (old `adb` builds bundled with other tools break sideload).
+- OnePlus USB drivers (the phone's built-in "OnePlus Device Driver" CD-ROM installs them).
+- Phone freshly restored with MSM, booted, **USB debugging** and **OEM unlocking** enabled.
+- **OxygenOS 12 firmware**, one of:
+  - a recovery-flashable firmware zip (`firmware-update/*.img`), e.g. *OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip*,
+  - a folder with `abl.img … xbl_config.img`,
+  - a **full** OxygenOS 12 OTA zip (`payload.bin`). The firmware is extracted with
+    `tools/payload_extract.py` (Python 3, no extra modules).
+- The ROM zip and the ROM's `recovery.img`.
+
+## Usage
+
+```powershell
+.\install.ps1 -Firmware .\OnePlus_Nord_11-F-23-AC01AA_global_firmware.zip `
+              -Recovery .\recovery.img `
+              -Rom .\axion-2.9-NOESIS-20261105-OFFICIAL-VANILLA-avicii.zip `
+              -PlatformTools C:\platform-tools
+```
+
+Add `-DryRun` first: it checks the files and the phone and prints every command without flashing.
+If PowerShell blocks the script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 ...`
+
+When it finishes: **Factory reset → Format data/factory reset**, then **Reboot system now**.
+
+## Firmware partitions
+
+`abl aop bluetooth devcfg dsp featenabler hyp imagefv keymaster logo modem qupfw storsec tz uefisecapp xbl xbl_config`,
+written to `_a` and `_b`. This is the same set that AxionOS 2.9's own payload carries. AxionOS 2.9
+for avicii bundles exactly the F.23 global firmware.
+
+The full OxygenOS 12.1 **F.24 EU** OTA (`AC2003_11_F.24`, 4.16 GB) has the same firmware as F.23 global
+except `abl`. All other 16 images are byte-identical, so F.23 is enough. Both work with `-Firmware`.
+
+## Tested
+
+| Item | Value |
+|---|---|
+| Device | OnePlus Nord AC2003, global |
+| Start | MSM `avicii_14_O.13_210204` (OxygenOS 10.5.11.AC01AA) |
+| Firmware | OxygenOS 12.1 F.23 AC01AA |
+| ROM | AxionOS 2.9 NOESIS 20261105 VANILLA (Android 16) |
+
+## tools/payload_extract.py
+
+Dependency-free extractor for **full** A/B OTA payloads (`REPLACE`, `REPLACE_BZ`, `REPLACE_XZ`, `ZERO`).
+It checks the SHA-256 of every image against the manifest.
+
+```
+python tools/payload_extract.py ota.zip out --list
+python tools/payload_extract.py ota.zip out modem xbl abl
+```
+
+## Unbrick / backup
+
+Anything goes wrong → MSM Download Tool (EDL, vol up + vol down while plugging in) brings the phone
+back to OxygenOS 10 and you start over. The MSM package, firmware zips and recovery used here
+are mirrored on AndroidFileHost (link in the XDA thread).
+
+## Disclaimer
+
+You flash at your own risk. Unlocking wipes the phone. This repo contains no OnePlus or ROM binaries.
+
+## License
+
+MIT
